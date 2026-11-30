@@ -69,6 +69,10 @@ def get_local_version(base_dir: Path | None = None) -> str:
     return "2.0.0"
 
 
+def _is_semver_like(val: str) -> bool:
+    return bool(re.match(r"^v?\d+(?:\.\d+){1,3}$", str(val or "").strip(), re.I))
+
+
 def _version_tuple(ver: str) -> tuple[int, ...]:
     cleaned = str(ver or "").strip().lstrip("vV")
     nums = [int(m) for m in re.findall(r"\d+", cleaned)]
@@ -297,8 +301,66 @@ def check_release_channel(cfg: dict[str, str], state: dict[str, Any], local_vers
             "error": "",
         }
     except RuntimeError as exc:
-        # If repository exists but has no published releases yet, fall back to its default branch
+        # If repository exists but has no published GitHub Release yet, check Git Tags first, then default branch
         if "(404)" in str(exc):
+            try:
+                tags = _github_json(f"https://api.github.com/repos/{owner}/{repo}/tags?per_page=30", token=token, is_private=False)
+                if isinstance(tags, list) and tags:
+                    named_tags = [t for t in tags if isinstance(t, dict) and str(t.get("name") or "").strip()]
+                    semver_tags = [t for t in named_tags if _is_semver_like(str(t.get("name") or ""))]
+                    pool = semver_tags or named_tags
+                    if pool:
+                        best = sorted(pool, key=lambda t: _version_tuple(str(t.get("name") or "")), reverse=True)[0]
+                        tag_name = str(best.get("name") or "").strip()
+                        latest_ver = tag_name.lstrip("vV") or tag_name
+                        sha = str((best.get("commit") or {}).get("sha") or "")
+                        c_msg = ""
+                        c_date = ""
+                        if sha:
+                            try:
+                                c_info = _github_json(
+                                    f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}",
+                                    token=token,
+                                    is_private=False,
+                                )
+                                c_msg = str((c_info.get("commit") or {}).get("message") or "").splitlines()[0]
+                                c_date = str(((c_info.get("commit") or {}).get("committer") or {}).get("date") or "")
+                            except RuntimeError:
+                                pass
+                        upd_avail = (
+                            _is_newer_version(latest_ver, local_version)
+                            or (
+                                latest_ver == local_version
+                                and bool(sha)
+                                and bool(state.get("installed_commit"))
+                                and state.get("installed_commit") != sha
+                            )
+                            or (
+                                state.get("installed_channel") == "release"
+                                and bool(tag_name)
+                                and state.get("installed_ref") != tag_name
+                                and _version_tuple(latest_ver) >= _version_tuple(local_version)
+                            )
+                        )
+                        return {
+                            "ok": True,
+                            "channel": "release",
+                            "repo": f"{owner}/{repo}",
+                            "source": "tag",
+                            "latest_version": latest_ver,
+                            "tag_name": tag_name,
+                            "commit_sha": sha,
+                            "title": f"Release {tag_name}",
+                            "notes": c_msg,
+                            "published_at": c_date,
+                            "download_url": f"https://api.github.com/repos/{owner}/{repo}/zipball/{tag_name}",
+                            "html_url": f"https://github.com/{owner}/{repo}/releases/tag/{tag_name}",
+                            "update_available": upd_avail,
+                            "error": "",
+                        }
+            except RuntimeError:
+                pass
+
             try:
                 repo_info = _github_json(f"https://api.github.com/repos/{owner}/{repo}", token=token, is_private=False)
                 def_branch = str(repo_info.get("default_branch") or "main")
@@ -561,9 +623,16 @@ def apply_update_from_zip_bytes(
     if run_init_db:
         db_mod.init_db()
 
-    new_version = get_local_version(target_dir)
+    zip_version = get_local_version(target_dir)
+    meta_ver = str(meta.get("version") or "").strip().lstrip("vV")
+    if _is_semver_like(meta_ver) and meta_ver != zip_version:
+        (target_dir / "VERSION").write_text(f"{meta_ver}\n", encoding="utf-8")
+        new_version = meta_ver
+    else:
+        new_version = zip_version
+
     new_state = {
-        "installed_version": str(meta.get("version") or new_version),
+        "installed_version": new_version,
         "installed_channel": channel,
         "installed_ref": str(meta.get("ref") or ""),
         "installed_commit": str(meta.get("commit") or ""),

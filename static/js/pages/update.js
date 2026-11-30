@@ -132,7 +132,14 @@ export async function renderUpdate(root) {
     if (isChecking && !rel) {
       latestDisplay = "...";
     } else if (rel?.ok) {
-      latestDisplay = rel.latest_version || "-";
+      const rawLatest = String(rel.latest_version || "").trim();
+      if (!rawLatest) {
+        latestDisplay = "-";
+      } else if (/^\d+(?:\.\d+){1,3}$/.test(rawLatest)) {
+        latestDisplay = `v${rawLatest}`;
+      } else {
+        latestDisplay = rawLatest;
+      }
     }
 
     let statusBadgeClass = "badge-muted";
@@ -186,6 +193,7 @@ export async function renderUpdate(root) {
         <div class="kpi-card">
           <div class="kpi-label">Versi Terpasang</div>
           <div class="kpi-val num">v${escapeHtml(statusData.local_version || "2.0.0")}</div>
+          ${st.installed_commit ? `<div style="font-size:11.5px;color:var(--text-muted);font-family:monospace;margin-top:2px">Build: ${escapeHtml(st.installed_commit.slice(0, 7))}</div>` : ""}
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Versi Rilis Terbaru</div>

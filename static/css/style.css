@@ -1173,49 +1173,13 @@ a {
   gap: 6px;
 }
 
-/* PIN Pad & Navbar Update Notification */
+/* PIN Input & Navbar Update Notification */
 .pin-input-box {
   text-align: center;
   font-size: 22px;
   font-weight: 900;
   letter-spacing: 0.38em;
   min-height: 48px;
-}
-
-.pin-pad {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.pin-key {
-  min-height: 52px;
-  border-radius: 12px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 18px;
-  font-weight: 800;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.08s, background 0.15s, border-color 0.15s;
-  user-select: none;
-}
-
-.pin-key:hover {
-  background: var(--surface-hover);
-  border-color: var(--primary);
-}
-
-.pin-key:active {
-  transform: scale(0.95);
-}
-
-.pin-key.muted {
-  font-size: 14px;
-  color: var(--text-muted);
 }
 
 .update-notif-pill {

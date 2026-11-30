@@ -1,4 +1,4 @@
-// Login Page — PIN (Default + Keypad) & Email/Password (Public Registration Removed)
+// Login Page — PIN (Default) & Email/Password (Public Registration Removed)
 
 import { apiFetch, escapeHtml, icons, showToast } from "../api.js";
 
@@ -53,12 +53,6 @@ export async function renderLogin(root, onSuccess) {
                   autocomplete="off"
                   required
                 />
-              </div>
-
-              <div class="pin-pad" aria-label="Keypad PIN">
-                ${["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0", "⌫"].map((k) => `
-                  <button type="button" class="pin-key ${k === "C" || k === "⌫" ? "muted" : ""}" data-pin-key="${k}">${k}</button>
-                `).join("")}
               </div>
 
               <label class="row" style="font-size:13px;color:var(--text-muted);cursor:pointer">
@@ -130,23 +124,6 @@ export async function renderLogin(root, onSuccess) {
       pinInp?.addEventListener("input", () => {
         pinVal = pinInp.value.replace(/\D/g, "").slice(0, 8);
         pinInp.value = pinVal;
-      });
-
-      root.querySelectorAll("[data-pin-key]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const k = btn.getAttribute("data-pin-key");
-          if (k === "C") {
-            pinVal = "";
-          } else if (k === "⌫") {
-            pinVal = pinVal.slice(0, -1);
-          } else if (pinVal.length < 8) {
-            pinVal += k;
-          }
-          if (pinInp) {
-            pinInp.value = pinVal;
-            pinInp.focus();
-          }
-        });
       });
 
       document.getElementById("pin-form")?.addEventListener("submit", async (e) => {

@@ -1,0 +1,71 @@
+# AbsenApp Portable (Python + SQLite)
+
+Versi ringan, portabel, dan **zero-dependency** (hanya memakai library bawaan Python & SQLite) dari aplikasi absensi dan penggajian karyawan. Tidak memerlukan Laragon, Apache, MySQL, atau Node.js.
+
+## Keunggulan Utama
+- **100% Portabel**: Seluruh data tersimpan dalam satu file `data/absen.db` (mode WAL + Foreign Keys). Cukup salin folder `absen_portable/` ke komputer lain atau flashdisk.
+- **Zero-Dependency**: Berjalan langsung dengan Python 3 standar (`http.server` + `sqlite3`) dan antarmuka web modern tanpa CDN (bisa dipakai 100% offline).
+- **Siap Multi-Perangkat (HP & PC)**: Saat dijalankan, server menampilkan alamat IP LAN (misal `http://192.168.1.10:8080`) yang bisa langsung dibuka dari browser HP dalam satu jaringan Wi-Fi.
+- **Desain Responsif & Mobile-First**: Sidebar di desktop, Bottom Navigation Bar + Card View di HP, dukungan tema Terang/Gelap, serta cetak A4 / Save to PDF & ekspor CSV untuk Excel.
+- **Keamanan & Keandalan Data**:
+  - Autentikasi sesi menggunakan **Signed HttpOnly Cookie** dan hash `scrypt` (tanpa menyimpan password di `localStorage`).
+  - Role-based access control (`admin` & `user`) dicek langsung di server.
+  - Backup & Restore memakai **SQLite Online Backup API** (aman saat server berjalan, otomatis membuat cadangan `pre_restore` / `pre_reset`).
+  - Tersedia fitur impor langsung dari file `.sql` MySQL/Laragon lama melalui UI maupun CLI.
+
+## Cara Menjalankan
+1. **Windows (Klik Ganda)**: Jalankan [jalankan.bat](jalankan.bat). Browser akan otomatis terbuka ke `http://localhost:8080`.
+2. **Terminal / CLI**:
+   ```bash
+   cd absen_portable
+   python app.py
+   ```
+   Opsi tambahan:
+   - `python app.py --port 9000` (ganti port)
+   - `python app.py --no-browser` (jangan buka browser otomatis)
+
+## Akun Bawaan (Saat Database Baru Dibuat)
+- **Email**: `admin@admin.com`
+- **Password**: `admin123`
+*(Segera ubah password melalui menu **Manajemen User** setelah login pertama).*
+
+## Migrasi Data Lama (.sql MySQL / phpMyAdmin)
+Anda dapat memindahkan data dari `app-absen.sql` atau file backup di `backup_files/` dengan dua cara:
+1. **Lewat Aplikasi Web**: Login sebagai Admin → buka menu **Backup & Restore** → gunakan panel **Impor Data MySQL (.sql)**.
+2. **Lewat Terminal**:
+   ```bash
+   python migrate_mysql_sql.py ../app-absen.sql
+   ```
+   Tambahkan `--replace` jika ingin mengganti seluruh data saat ini.
+
+## Update Aplikasi via GitHub (Admin)
+Aplikasi mendukung update langsung dari menu **Update GitHub** (khusus Admin) tanpa membutuhkan `git`:
+- **Channel Release (Publik)**: `https://github.com/antounba/absen_portable_release`
+- **Channel Full Master (Privat)**: `https://github.com/antounba/absen_portable_master` *(masukkan GitHub PAT dengan izin `Contents: Read-only` di menu Update GitHub)*
+
+Setiap update otomatis membuat backup SQLite `pre_update` dan **tidak menimpa** folder `data/` maupun `backups/`.
+
+### Contoh Push Kode ke Kedua Repo GitHub
+```bash
+cd absen_portable
+git init
+git add .
+git commit -m "Release v2.0.0"
+
+# Push ke repo Master (Private)
+git remote add master https://github.com/antounba/absen_portable_master.git
+git push -u master main
+
+# Push ke repo Release (Public) + buat Tag Release
+git remote add release https://github.com/antounba/absen_portable_release.git
+git push -u release main
+git tag v2.0.0
+git push release v2.0.0
+```
+
+## Opsi Build Menjadi Single `.exe` (Opsional)
+Jika ingin menjalankan di komputer Windows yang belum terinstal Python, Anda bisa membungkusnya dengan PyInstaller:
+```bash
+pip install pyinstaller
+pyinstaller --onefile --add-data "static;static" --name AbsenApp app.py
+```

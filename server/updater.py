@@ -1,0 +1,589 @@
+"""Zero-dependency GitHub self-updater supporting Release (public) and Full Master (private) repos."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+from typing import Any
+import urllib.error
+import urllib.request
+import zipfile
+
+from . import db as db_mod
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+DEFAULT_CONFIG: dict[str, str] = {
+    "release_repo": "https://github.com/antounba/absen_portable_release",
+    "master_repo": "https://github.com/antounba/absen_portable_master",
+    "master_branch": "main",
+    "github_token": "",
+}
+
+PROTECTED_NAMES = {"data", "backups", ".git", "__pycache__", ".venv", "venv"}
+OWNER_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+HTTP_TIMEOUT = 15
+CHECK_CACHE_TTL = 1800  # 30 minutes
+
+
+def _config_path() -> Path:
+    return db_mod.DATA_DIR / "update_config.json"
+
+
+def _state_path() -> Path:
+    return db_mod.DATA_DIR / "update_state.json"
+
+
+def _cache_path() -> Path:
+    return db_mod.DATA_DIR / "update_check_cache.json"
+
+
+def clear_check_cache() -> None:
+    """Remove cached update check results."""
+    path = _cache_path()
+    if path.is_file():
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def get_local_version(base_dir: Path | None = None) -> str:
+    """Read local VERSION file (defaults to '2.0.0')."""
+    root = Path(base_dir) if base_dir is not None else BASE_DIR
+    vfile = root / "VERSION"
+    if vfile.is_file():
+        val = vfile.read_text(encoding="utf-8", errors="replace").strip()
+        if val:
+            return val
+    return "2.0.0"
+
+
+def _version_tuple(ver: str) -> tuple[int, ...]:
+    cleaned = str(ver or "").strip().lstrip("vV")
+    nums = [int(m) for m in re.findall(r"\d+", cleaned)]
+    return tuple(nums) if nums else (0,)
+
+
+def _is_newer_version(remote_ver: str, local_ver: str) -> bool:
+    rt = _version_tuple(remote_ver)
+    lt = _version_tuple(local_ver)
+    max_len = max(len(rt), len(lt))
+    rt_pad = rt + (0,) * (max_len - len(rt))
+    lt_pad = lt + (0,) * (max_len - len(lt))
+    return rt_pad > lt_pad
+
+
+def load_config() -> dict[str, str]:
+    """Load update configuration merged with defaults."""
+    cfg = dict(DEFAULT_CONFIG)
+    path = _config_path()
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for key in DEFAULT_CONFIG:
+                    if key in raw and raw[key] is not None:
+                        cfg[key] = str(raw[key]).strip()
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(updates: dict[str, Any]) -> dict[str, str]:
+    """Validate and persist update configuration into DATA_DIR."""
+    cfg = load_config()
+    if "release_repo" in updates and str(updates["release_repo"]).strip():
+        owner, repo = parse_github_repo(str(updates["release_repo"]))
+        cfg["release_repo"] = f"https://github.com/{owner}/{repo}"
+    if "master_repo" in updates and str(updates["master_repo"]).strip():
+        owner, repo = parse_github_repo(str(updates["master_repo"]))
+        cfg["master_repo"] = f"https://github.com/{owner}/{repo}"
+    if "master_branch" in updates and str(updates["master_branch"]).strip():
+        branch = str(updates["master_branch"]).strip()
+        if not re.match(r"^[A-Za-z0-9_./-]+$", branch):
+            raise ValueError("Nama branch GitHub tidak valid.")
+        cfg["master_branch"] = branch
+
+    if updates.get("clear_token"):
+        cfg["github_token"] = ""
+    elif "github_token" in updates:
+        tok = str(updates["github_token"] or "").strip()
+        if tok:
+            cfg["github_token"] = tok
+
+    path = _config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    clear_check_cache()
+    return get_public_config()
+
+
+def get_public_config() -> dict[str, Any]:
+    """Return config without exposing the raw GitHub token."""
+    cfg = load_config()
+    tok = cfg.get("github_token", "")
+    if len(tok) >= 4:
+        masked = "••••" + tok[-4:]
+    elif tok:
+        masked = "••••"
+    else:
+        masked = ""
+    return {
+        "release_repo": cfg["release_repo"],
+        "master_repo": cfg["master_repo"],
+        "master_branch": cfg["master_branch"],
+        "has_token": bool(tok),
+        "token_masked": masked,
+    }
+
+
+def load_state() -> dict[str, Any]:
+    """Read last applied update state from DATA_DIR."""
+    path = _state_path()
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+        except Exception:
+            pass
+    return {
+        "installed_version": get_local_version(),
+        "installed_channel": "",
+        "installed_ref": "",
+        "installed_commit": "",
+        "updated_at": "",
+    }
+
+
+def save_state(state: dict[str, Any]) -> None:
+    """Persist update state into DATA_DIR."""
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def parse_github_repo(url: str) -> tuple[str, str]:
+    """Parse a GitHub URL or 'owner/repo' string into validated (owner, repo)."""
+    text = str(url or "").strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    if text.startswith("https://github.com/"):
+        text = text[len("https://github.com/"):]
+    elif text.startswith("http://github.com/"):
+        text = text[len("http://github.com/"):]
+
+    parts = [p for p in text.split("/") if p]
+    if len(parts) != 2:
+        raise ValueError("Format URL repo GitHub harus seperti https://github.com/owner/repo")
+    owner, repo = parts[0], parts[1]
+    if not OWNER_REPO_SEGMENT_RE.match(owner) or not OWNER_REPO_SEGMENT_RE.match(repo):
+        raise ValueError("Nama owner atau repository GitHub tidak valid.")
+    return owner, repo
+
+
+def _build_headers(token: str = "", accept: str = "application/vnd.github+json") -> dict[str, str]:
+    headers = {
+        "User-Agent": "AbsenApp-Portable-Updater/2.0",
+        "Accept": accept,
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _explain_http_error(exc: urllib.error.HTTPError, is_private: bool = False) -> str:
+    code = exc.code
+    if code == 401:
+        return "Token GitHub tidak valid atau sudah kedaluwarsa (401)."
+    if code == 403:
+        return "Akses ditolak atau batas API GitHub tercapai (403). Gunakan GitHub Token (PAT)."
+    if code == 404:
+        if is_private:
+            return "Repo/branch tidak ditemukan atau butuh GitHub Token (PAT) untuk repo privat (404)."
+        return "Resource tidak ditemukan di GitHub (404)."
+    return f"GitHub merespons HTTP {code}."
+
+
+def _github_json(url: str, token: str = "", is_private: bool = False) -> Any:
+    req = urllib.request.Request(url, headers=_build_headers(token=token))
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(_explain_http_error(exc, is_private=is_private)) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Gagal terhubung ke GitHub: {exc.reason}") from exc
+
+
+def _github_bytes(url: str, token: str = "", is_private: bool = False) -> bytes:
+    req = urllib.request.Request(url, headers=_build_headers(token=token, accept="application/octet-stream"))
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(_explain_http_error(exc, is_private=is_private)) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Gagal mengunduh arsip dari GitHub: {exc.reason}") from exc
+
+
+def check_release_channel(cfg: dict[str, str], state: dict[str, Any], local_version: str) -> dict[str, Any]:
+    """Check latest published release on release_repo, falling back to default branch if no releases exist."""
+    repo_url = cfg["release_repo"]
+    try:
+        owner, repo = parse_github_repo(repo_url)
+    except ValueError as exc:
+        return {"ok": False, "channel": "release", "repo": repo_url, "error": str(exc)}
+
+    token = cfg.get("github_token", "")
+    latest_url = f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
+    try:
+        rel = _github_json(latest_url, token=token, is_private=False)
+        tag_name = str(rel.get("tag_name") or "")
+        latest_ver = tag_name.lstrip("vV") or tag_name or local_version
+        assets = rel.get("assets") or []
+        zip_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(".zip")), None)
+        download_url = (
+            str(zip_asset.get("browser_download_url"))
+            if zip_asset and zip_asset.get("browser_download_url")
+            else str(rel.get("zipball_url") or f"https://api.github.com/repos/{owner}/{repo}/zipball/{tag_name}")
+        )
+        return {
+            "ok": True,
+            "channel": "release",
+            "repo": f"{owner}/{repo}",
+            "source": "release",
+            "latest_version": latest_ver,
+            "tag_name": tag_name,
+            "title": str(rel.get("name") or tag_name),
+            "notes": str(rel.get("body") or "").strip(),
+            "published_at": str(rel.get("published_at") or ""),
+            "download_url": download_url,
+            "html_url": str(rel.get("html_url") or f"https://github.com/{owner}/{repo}/releases"),
+            "update_available": _is_newer_version(latest_ver, local_version) or (
+                state.get("installed_channel") == "release" and state.get("installed_ref") != tag_name and bool(tag_name)
+            ),
+            "error": "",
+        }
+    except RuntimeError as exc:
+        # If repository exists but has no published releases yet, fall back to its default branch
+        if "(404)" in str(exc):
+            try:
+                repo_info = _github_json(f"https://api.github.com/repos/{owner}/{repo}", token=token, is_private=False)
+                def_branch = str(repo_info.get("default_branch") or "main")
+                commit_info = _github_json(
+                    f"https://api.github.com/repos/{owner}/{repo}/commits/{def_branch}",
+                    token=token,
+                    is_private=False,
+                )
+                sha = str(commit_info.get("sha") or "")
+                c_msg = str((commit_info.get("commit") or {}).get("message") or "").splitlines()[0]
+                c_date = str(((commit_info.get("commit") or {}).get("committer") or {}).get("date") or "")
+                return {
+                    "ok": True,
+                    "channel": "release",
+                    "repo": f"{owner}/{repo}",
+                    "source": "branch_fallback",
+                    "latest_version": f"{def_branch} ({sha[:7]})",
+                    "tag_name": def_branch,
+                    "commit_sha": sha,
+                    "title": f"Belum ada GitHub Release — memakai branch {def_branch}",
+                    "notes": c_msg,
+                    "published_at": c_date,
+                    "download_url": f"https://api.github.com/repos/{owner}/{repo}/zipball/{def_branch}",
+                    "html_url": f"https://github.com/{owner}/{repo}",
+                    "update_available": bool(sha and state.get("installed_commit") != sha),
+                    "error": "",
+                }
+            except RuntimeError as fb_exc:
+                return {"ok": False, "channel": "release", "repo": f"{owner}/{repo}", "error": str(fb_exc)}
+        return {"ok": False, "channel": "release", "repo": f"{owner}/{repo}", "error": str(exc)}
+
+
+def check_master_channel(cfg: dict[str, str], state: dict[str, Any]) -> dict[str, Any]:
+    """Check latest commit on master_repo (supports private repos via PAT token)."""
+    repo_url = cfg["master_repo"]
+    branch = cfg.get("master_branch") or "main"
+    token = cfg.get("github_token", "")
+    try:
+        owner, repo = parse_github_repo(repo_url)
+    except ValueError as exc:
+        return {"ok": False, "channel": "master", "repo": repo_url, "branch": branch, "error": str(exc), "needs_token": not bool(token)}
+
+    commit_url = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
+    try:
+        commit_info = _github_json(commit_url, token=token, is_private=True)
+    except RuntimeError as exc:
+        # If configured branch wasn't found, inspect default_branch (e.g., master vs main)
+        if "(404)" in str(exc) and token:
+            try:
+                repo_info = _github_json(f"https://api.github.com/repos/{owner}/{repo}", token=token, is_private=True)
+                def_branch = str(repo_info.get("default_branch") or "")
+                if def_branch and def_branch != branch:
+                    branch = def_branch
+                    commit_info = _github_json(
+                        f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}",
+                        token=token,
+                        is_private=True,
+                    )
+                else:
+                    return {
+                        "ok": False,
+                        "channel": "master",
+                        "repo": f"{owner}/{repo}",
+                        "branch": branch,
+                        "needs_token": not bool(token),
+                        "error": str(exc),
+                    }
+            except RuntimeError as inner_exc:
+                return {
+                    "ok": False,
+                    "channel": "master",
+                    "repo": f"{owner}/{repo}",
+                    "branch": branch,
+                    "needs_token": not bool(token),
+                    "error": str(inner_exc),
+                }
+        else:
+            return {
+                "ok": False,
+                "channel": "master",
+                "repo": f"{owner}/{repo}",
+                "branch": branch,
+                "needs_token": not bool(token),
+                "error": str(exc),
+            }
+
+    sha = str(commit_info.get("sha") or "")
+    commit_obj = commit_info.get("commit") or {}
+    raw_msg = str(commit_obj.get("message") or "").strip()
+    first_line = raw_msg.splitlines()[0] if raw_msg else ""
+    author = str((commit_obj.get("author") or {}).get("name") or "")
+    c_date = str((commit_obj.get("committer") or {}).get("date") or "")
+
+    return {
+        "ok": True,
+        "channel": "master",
+        "repo": f"{owner}/{repo}",
+        "branch": branch,
+        "latest_commit": sha,
+        "short_sha": sha[:7],
+        "commit_message": first_line,
+        "commit_date": c_date,
+        "author": author,
+        "download_url": f"https://api.github.com/repos/{owner}/{repo}/zipball/{branch}",
+        "html_url": str(commit_info.get("html_url") or f"https://github.com/{owner}/{repo}/tree/{branch}"),
+        "update_available": bool(sha and state.get("installed_commit") != sha),
+        "needs_token": not bool(token),
+        "error": "",
+    }
+
+
+def check_updates(channel: str = "all", base_dir: Path | None = None, force: bool = False) -> dict[str, Any]:
+    """Check one or both GitHub channels (with 30-min disk cache unless force=True)."""
+    cfg = load_config()
+    state = load_state()
+    local_version = get_local_version(base_dir)
+
+    if not force and channel == "all":
+        cache_file = _cache_path()
+        if cache_file.is_file():
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                age = datetime.now().timestamp() - float(cached.get("checked_ts", 0))
+                if 0 <= age < CHECK_CACHE_TTL and isinstance(cached.get("payload"), dict):
+                    payload = dict(cached["payload"])
+                    payload["local_version"] = local_version
+                    payload["state"] = state
+                    payload["config"] = get_public_config()
+                    payload["cached"] = True
+                    return payload
+            except Exception:
+                pass
+
+    release_info = check_release_channel(cfg, state, local_version) if channel in ("all", "release") else None
+    master_info = check_master_channel(cfg, state) if channel in ("all", "master") else None
+
+    rel_avail = bool(release_info and release_info.get("ok") and release_info.get("update_available"))
+    mst_avail = bool(master_info and master_info.get("ok") and master_info.get("update_available"))
+    has_update = rel_avail or mst_avail
+    update_label = ""
+    if rel_avail and release_info:
+        update_label = str(release_info.get("latest_version") or "Release Baru")
+    elif mst_avail and master_info:
+        update_label = f"master {master_info.get('short_sha') or ''}".strip()
+
+    payload = {
+        "local_version": local_version,
+        "state": state,
+        "config": get_public_config(),
+        "release": release_info,
+        "master": master_info,
+        "has_update": has_update,
+        "update_label": update_label,
+        "cached": False,
+    }
+
+    if channel == "all":
+        try:
+            cache_file = _cache_path()
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(
+                json.dumps({"checked_ts": datetime.now().timestamp(), "payload": payload}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    return payload
+
+
+def _safe_extract_zip(zip_bytes: bytes, dest_dir: Path) -> None:
+    """Extract zip bytes into dest_dir while rejecting Zip Slip path traversal entries."""
+    dest_resolved = dest_dir.resolve()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Berkas arsip ZIP dari GitHub tidak valid.") from exc
+
+    with zf:
+        for member in zf.infolist():
+            member_path = Path(member.filename)
+            if member_path.is_absolute() or ".." in member_path.parts:
+                raise ValueError(f"Path arsip tidak aman ditolak: {member.filename}")
+            target = (dest_resolved / member_path).resolve()
+            if not str(target).startswith(str(dest_resolved)):
+                raise ValueError(f"Path arsip keluar dari direktori target: {member.filename}")
+
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+
+
+def _locate_app_source_root(extracted_dir: Path) -> Path:
+    """Find the directory containing app.py and server/ inside the extracted GitHub archive."""
+    candidates: list[Path] = []
+    if (extracted_dir / "app.py").is_file() and (extracted_dir / "server").is_dir():
+        candidates.append(extracted_dir)
+    for root, dirs, files in os.walk(extracted_dir):
+        root_p = Path(root)
+        if "app.py" in files and "server" in dirs:
+            candidates.append(root_p)
+
+    if not candidates:
+        raise ValueError("Arsip GitHub tidak berisi aplikasi AbsenApp Portable (app.py & server/ tidak ditemukan).")
+
+    # Prefer shallowest matching directory
+    candidates.sort(key=lambda p: len(p.parts))
+    return candidates[0]
+
+
+def apply_update_from_zip_bytes(
+    zip_bytes: bytes,
+    channel: str,
+    meta: dict[str, Any] | None = None,
+    base_dir: Path | None = None,
+    run_init_db: bool = True,
+) -> dict[str, Any]:
+    """Backup DB, safely extract GitHub zip, copy code files without touching data/backups, and save state."""
+    target_dir = Path(base_dir) if base_dir is not None else BASE_DIR
+    meta = meta or {}
+
+    safety = db_mod.create_backup("pre_update")
+    tmp_dir = Path(tempfile.mkdtemp(prefix="absen_upd_"))
+    updated_files = 0
+
+    try:
+        _safe_extract_zip(zip_bytes, tmp_dir)
+        source_root = _locate_app_source_root(tmp_dir)
+
+        for item in source_root.rglob("*"):
+            rel = item.relative_to(source_root)
+            if not rel.parts:
+                continue
+            top = rel.parts[0]
+            if top in PROTECTED_NAMES or top.endswith(".db") or top.endswith(".db-wal") or top.endswith(".db-shm"):
+                continue
+            if "__pycache__" in rel.parts or item.suffix == ".pyc":
+                continue
+
+            dest = target_dir / rel
+            if item.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif item.is_file():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, dest)
+                updated_files += 1
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if run_init_db:
+        db_mod.init_db()
+
+    new_version = get_local_version(target_dir)
+    new_state = {
+        "installed_version": str(meta.get("version") or new_version),
+        "installed_channel": channel,
+        "installed_ref": str(meta.get("ref") or ""),
+        "installed_commit": str(meta.get("commit") or ""),
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    save_state(new_state)
+    clear_check_cache()
+
+    return {
+        "status": "success",
+        "message": f"Update dari channel '{channel}' berhasil diterapkan ({updated_files} file diperbarui).",
+        "safety_backup": safety["filename"],
+        "updated_files": updated_files,
+        "new_version": new_version,
+        "channel": channel,
+        "ref": new_state["installed_ref"],
+        "commit": new_state["installed_commit"],
+        "state": new_state,
+        "restart_required": True,
+    }
+
+
+def apply_update(channel: str = "release", base_dir: Path | None = None) -> dict[str, Any]:
+    """Check selected GitHub channel, download archive, and apply update safely."""
+    if channel not in ("release", "master"):
+        raise ValueError("Channel update harus 'release' atau 'master'.")
+
+    cfg = load_config()
+    state = load_state()
+    local_version = get_local_version(base_dir)
+    token = cfg.get("github_token", "")
+
+    if channel == "release":
+        info = check_release_channel(cfg, state, local_version)
+        if not info.get("ok"):
+            raise RuntimeError(info.get("error") or "Gagal memeriksa repo release.")
+        zip_bytes = _github_bytes(info["download_url"], token=token, is_private=False)
+        meta = {
+            "version": info.get("latest_version"),
+            "ref": info.get("tag_name"),
+            "commit": info.get("commit_sha", ""),
+        }
+    else:
+        info = check_master_channel(cfg, state)
+        if not info.get("ok"):
+            raise RuntimeError(info.get("error") or "Gagal memeriksa repo master.")
+        zip_bytes = _github_bytes(info["download_url"], token=token, is_private=True)
+        meta = {
+            "version": local_version,
+            "ref": info.get("branch"),
+            "commit": info.get("latest_commit"),
+        }
+
+    return apply_update_from_zip_bytes(zip_bytes, channel=channel, meta=meta, base_dir=base_dir, run_init_db=True)

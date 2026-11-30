@@ -1925,34 +1925,32 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
             return
 
         if method == "POST" and path == "/api/update/config":
-            data = self._read_json()
-            try:
-                pub_cfg = updater_mod.save_config(data)
-                self._send_json(
-                    {
-                        "status": "success",
-                        "message": "Konfigurasi GitHub berhasil disimpan.",
-                        "config": pub_cfg,
-                    }
-                )
-            except ValueError as exc:
-                self._send_json({"status": "error", "message": str(exc)}, 400)
+            self._send_json(
+                {
+                    "status": "error",
+                    "message": "Pengaturan update dikunci dan hanya dapat diubah melalui file .env / environment server.",
+                },
+                403,
+            )
             return
 
         if method == "GET" and path == "/api/update/check":
-            channel = str(query.get("channel", ["all"])[0] or "all").lower()
-            if channel not in ("all", "release", "master"):
-                channel = "all"
             force = str(query.get("force", ["0"])[0] or "0") == "1"
-            res = updater_mod.check_updates(channel=channel, force=force)
+            res = updater_mod.check_updates(channel="release", force=force)
             self._send_json({"status": "success", **res})
             return
 
         if method == "POST" and path == "/api/update/apply":
             data = self._read_json()
             channel = str(data.get("channel") or "release").lower()
+            if channel != "release":
+                self._send_json(
+                    {"status": "error", "message": "Update aplikasi hanya mendukung channel Release."},
+                    400,
+                )
+                return
             try:
-                res = updater_mod.apply_update(channel=channel)
+                res = updater_mod.apply_update(channel="release")
                 self._send_json(res)
             except ValueError as exc:
                 self._send_json({"status": "error", "message": str(exc)}, 400)

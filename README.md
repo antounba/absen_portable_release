@@ -39,11 +39,13 @@ Anda dapat memindahkan data dari `app-absen.sql` atau file backup di `backup_fil
    Tambahkan `--replace` jika ingin mengganti seluruh data saat ini.
 
 ## Update Aplikasi via GitHub (Admin)
-Aplikasi mendukung update langsung dari menu **Update GitHub** (khusus Admin) tanpa membutuhkan `git`:
-- **Channel Release (Publik)**: `https://github.com/antounba/absen_portable_release`
-- **Channel Full Master (Privat)**: `https://github.com/antounba/absen_portable_master` *(masukkan GitHub PAT dengan izin `Contents: Read-only` di menu Update GitHub)*
+UI **Update Aplikasi** dirancang ringkas dan **hanya memakai channel Release (Publik)**, tanpa form pengaturan repo/parameter di browser agar tidak dapat diubah-ubah oleh pengguna.
 
-Setiap update otomatis membuat backup SQLite `pre_update` dan **tidak menimpa** folder `data/` maupun `backups/`.
+Seluruh konfigurasi server & update dikunci pada file `.env` (atau environment variable OS/`systemd`):
+1. Salin [`.env.example`](.env.example) menjadi `.env` jika ingin menyesuaikan konfigurasi (`HOST`, `PORT`, `UPDATE_RELEASE_REPO`, `UPDATE_CACHE_TTL`, `UPDATE_GITHUB_TOKEN`).
+2. File `.env` otomatis diabaikan Git (`.gitignore`) dan **tidak akan tertimpa** saat update berlangsung.
+
+Setiap update otomatis membuat backup SQLite `pre_update` serta **tidak menimpa** folder `data/`, `backups/`, maupun `.env`.
 
 ### Cara Push Kode ke Kedua Repo GitHub
 Cara paling mudah adalah menjalankan [push_github.bat](push_github.bat). Perbedaan isi kedua repo:

@@ -35,7 +35,7 @@ const ROUTES = {
   "/rekap": { title: "Rekap & Slip", icon: icons.report, adminOnly: false, render: renderRekap },
   "/users": { title: "Manajemen User", icon: icons.shield, adminOnly: true, render: renderUsers },
   "/backup": { title: "Backup & Restore", icon: icons.database, adminOnly: true, render: renderBackup },
-  "/update": { title: "Update GitHub", icon: icons.refresh, adminOnly: true, render: renderUpdate },
+  "/update": { title: "Update Aplikasi", icon: icons.refresh, adminOnly: true, render: renderUpdate },
 };
 
 function getRoutePath() {
@@ -97,7 +97,7 @@ function checkUpdateBadgeInBackground() {
   const isAdmin = state.user && String(state.user.role).toLowerCase() === "admin";
   if (!isAdmin || state.updateChecked) return;
   state.updateChecked = true;
-  apiFetch("/api/update/check?channel=all")
+  apiFetch("/api/update/check?channel=release")
     .then((res) => {
       state.updateNotif = {
         has_update: Boolean(res.has_update),
@@ -134,7 +134,7 @@ function openMobileMenuDrawer(isAdmin) {
         <a href="#/users" class="btn btn-ghost" style="justify-content:flex-start">${icons.shield} Manajemen User</a>
         <a href="#/backup" class="btn btn-ghost" style="justify-content:flex-start">${icons.database} Backup &amp; Restore</a>
         <a href="#/update" class="btn btn-ghost" style="justify-content:flex-start">
-          ${icons.refresh} Update GitHub
+          ${icons.refresh} Update Aplikasi
           ${state.updateNotif?.has_update ? `<span class="badge badge-orange" style="margin-left:auto">Baru</span>` : ""}
         </a>
       ` : ""}

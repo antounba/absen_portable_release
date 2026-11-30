@@ -8,6 +8,7 @@ import threading
 import webbrowser
 
 from server import db as db_mod
+from server.env import load_dotenv
 from server.handlers import AbsenRequestHandler, detect_lan_ip
 
 
@@ -60,6 +61,7 @@ def run_server(host: str = "0.0.0.0", port: int = 8080, open_browser: bool = Tru
 
 
 def main() -> int:
+    load_dotenv()
     default_host = os.environ.get("HOST", "0.0.0.0")
     try:
         default_port = int(os.environ.get("PORT", "8080"))

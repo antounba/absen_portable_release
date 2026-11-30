@@ -17,6 +17,9 @@ import urllib.request
 import zipfile
 
 from . import db as db_mod
+from .env import load_dotenv
+
+load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -27,7 +30,7 @@ DEFAULT_CONFIG: dict[str, str] = {
     "github_token": "",
 }
 
-PROTECTED_NAMES = {"data", "backups", ".git", "__pycache__", ".venv", "venv"}
+PROTECTED_NAMES = {"data", "backups", ".git", "__pycache__", ".venv", "venv", ".env", ".env.local"}
 OWNER_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 HTTP_TIMEOUT = 15
 CHECK_CACHE_TTL = 1800  # 30 minutes
@@ -81,67 +84,60 @@ def _is_newer_version(remote_ver: str, local_ver: str) -> bool:
     return rt_pad > lt_pad
 
 
-def load_config() -> dict[str, str]:
-    """Load update configuration merged with defaults."""
-    cfg = dict(DEFAULT_CONFIG)
-    path = _config_path()
-    if path.is_file():
+def get_cache_ttl() -> int:
+    """Read update check cache TTL in seconds from UPDATE_CACHE_TTL (minimum 60s)."""
+    raw = str(os.environ.get("UPDATE_CACHE_TTL") or "").strip()
+    if raw:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                for key in DEFAULT_CONFIG:
-                    if key in raw and raw[key] is not None:
-                        cfg[key] = str(raw[key]).strip()
-        except Exception:
+            val = int(raw)
+            if val >= 60:
+                return val
+        except ValueError:
             pass
+    return CHECK_CACHE_TTL
+
+
+def _env_repo_url(env_name: str, default_url: str) -> str:
+    raw = str(os.environ.get(env_name) or "").strip()
+    if not raw:
+        return default_url
+    try:
+        owner, repo = parse_github_repo(raw)
+        return f"https://github.com/{owner}/{repo}"
+    except ValueError:
+        return default_url
+
+
+def load_config() -> dict[str, str]:
+    """Load update configuration strictly from environment / .env (with defaults)."""
+    load_dotenv()
+    cfg = dict(DEFAULT_CONFIG)
+    cfg["release_repo"] = _env_repo_url("UPDATE_RELEASE_REPO", cfg["release_repo"])
+    cfg["master_repo"] = _env_repo_url("UPDATE_MASTER_REPO", cfg["master_repo"])
+
+    branch = str(os.environ.get("UPDATE_MASTER_BRANCH") or "").strip()
+    if branch and re.match(r"^[A-Za-z0-9_./-]+$", branch):
+        cfg["master_branch"] = branch
+
+    cfg["github_token"] = str(os.environ.get("UPDATE_GITHUB_TOKEN") or "").strip()
     return cfg
 
 
 def save_config(updates: dict[str, Any]) -> dict[str, str]:
-    """Validate and persist update configuration into DATA_DIR."""
-    cfg = load_config()
-    if "release_repo" in updates and str(updates["release_repo"]).strip():
-        owner, repo = parse_github_repo(str(updates["release_repo"]))
-        cfg["release_repo"] = f"https://github.com/{owner}/{repo}"
-    if "master_repo" in updates and str(updates["master_repo"]).strip():
-        owner, repo = parse_github_repo(str(updates["master_repo"]))
-        cfg["master_repo"] = f"https://github.com/{owner}/{repo}"
-    if "master_branch" in updates and str(updates["master_branch"]).strip():
-        branch = str(updates["master_branch"]).strip()
-        if not re.match(r"^[A-Za-z0-9_./-]+$", branch):
-            raise ValueError("Nama branch GitHub tidak valid.")
-        cfg["master_branch"] = branch
-
-    if updates.get("clear_token"):
-        cfg["github_token"] = ""
-    elif "github_token" in updates:
-        tok = str(updates["github_token"] or "").strip()
-        if tok:
-            cfg["github_token"] = tok
-
-    path = _config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
-    clear_check_cache()
-    return get_public_config()
+    """Configuration via UI is disabled; settings are managed via .env / environment."""
+    raise ValueError("Pengaturan update dikunci dan hanya dapat diubah melalui file .env / environment server.")
 
 
 def get_public_config() -> dict[str, Any]:
-    """Return config without exposing the raw GitHub token."""
+    """Return safe update configuration metadata without exposing raw tokens."""
     cfg = load_config()
     tok = cfg.get("github_token", "")
-    if len(tok) >= 4:
-        masked = "••••" + tok[-4:]
-    elif tok:
-        masked = "••••"
-    else:
-        masked = ""
     return {
         "release_repo": cfg["release_repo"],
-        "master_repo": cfg["master_repo"],
-        "master_branch": cfg["master_branch"],
+        "cache_ttl": get_cache_ttl(),
+        "config_source": "env",
+        "config_locked": True,
         "has_token": bool(tok),
-        "token_masked": masked,
     }
 
 
@@ -420,13 +416,17 @@ def check_updates(channel: str = "all", base_dir: Path | None = None, force: boo
     state = load_state()
     local_version = get_local_version(base_dir)
 
-    if not force and channel == "all":
+    if not force and channel in ("all", "release"):
         cache_file = _cache_path()
         if cache_file.is_file():
             try:
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
                 age = datetime.now().timestamp() - float(cached.get("checked_ts", 0))
-                if 0 <= age < CHECK_CACHE_TTL and isinstance(cached.get("payload"), dict):
+                if (
+                    cached.get("channel") == channel
+                    and 0 <= age < get_cache_ttl()
+                    and isinstance(cached.get("payload"), dict)
+                ):
                     payload = dict(cached["payload"])
                     payload["local_version"] = local_version
                     payload["state"] = state
@@ -459,12 +459,15 @@ def check_updates(channel: str = "all", base_dir: Path | None = None, force: boo
         "cached": False,
     }
 
-    if channel == "all":
+    if channel in ("all", "release"):
         try:
             cache_file = _cache_path()
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             cache_file.write_text(
-                json.dumps({"checked_ts": datetime.now().timestamp(), "payload": payload}, ensure_ascii=False),
+                json.dumps(
+                    {"channel": channel, "checked_ts": datetime.now().timestamp(), "payload": payload},
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
         except Exception:

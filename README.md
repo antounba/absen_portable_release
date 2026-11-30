@@ -45,22 +45,22 @@ Aplikasi mendukung update langsung dari menu **Update GitHub** (khusus Admin) ta
 
 Setiap update otomatis membuat backup SQLite `pre_update` dan **tidak menimpa** folder `data/` maupun `backups/`.
 
-### Contoh Push Kode ke Kedua Repo GitHub
+### Cara Push Kode ke Kedua Repo GitHub
+Cara paling mudah adalah menjalankan [push_github.bat](push_github.bat). Perbedaan isi kedua repo:
+- **Repo `master` (Privat)**: Menyimpan seluruh file kode dan alat bantu proyek (`push_github.bat`, `publish_release.py`, `migrate_mysql_sql.py`, `.gitignore`, dst.), tetap mengecualikan `data/` dan `backups/`.
+- **Repo `release` (Publik)**: Otomatis disaring lewat `publish_release.py` agar hanya berisi file produksi yang bersih (`app.py`, `VERSION`, `README.md`, `jalankan.bat`, `server/`, dan `static/`).
+
+Jika ingin menjalankan manual lewat terminal:
 ```bash
 cd absen_portable
-git init
 git add .
-git commit -m "Release v2.0.0"
+git commit -m "Release v2.0.1"
 
-# Push ke repo Master (Private)
-git remote add master https://github.com/antounba/absen_portable_master.git
+# 1. Push lengkap ke repo Master (Privat)
 git push -u master main
 
-# Push ke repo Release (Public) + buat Tag Release
-git remote add release https://github.com/antounba/absen_portable_release.git
-git push -u release main
-git tag v2.0.0
-git push release v2.0.0
+# 2. Push versi produksi ramping ke repo Release (Publik) + Tag Release
+python publish_release.py --message "Release v2.0.1" --tag v2.0.1
 ```
 
 ## Opsi Build Menjadi Single `.exe` (Opsional)

@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -223,10 +224,37 @@ def _github_json(url: str, token: str = "", is_private: bool = False) -> Any:
         raise RuntimeError(f"Gagal terhubung ke GitHub: {exc.reason}") from exc
 
 
+class _SafeGitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip GitHub Authorization and force generic Accept when redirected off github.com/api.github.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            host = (urllib.parse.urlparse(newurl).hostname or "").lower()
+            if host not in ("api.github.com", "github.com"):
+                new_req.remove_header("Authorization")
+                for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
+                    for key in [k for k in hdr_dict if k.lower() in ("authorization", "accept")]:
+                        del hdr_dict[key]
+                new_req.add_header("Accept", "*/*")
+        return new_req
+
+
 def _github_bytes(url: str, token: str = "", is_private: bool = False) -> bytes:
-    req = urllib.request.Request(url, headers=_build_headers(token=token, accept="application/octet-stream"))
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "api.github.com" and "/releases/assets/" in parsed.path:
+        accept = "application/octet-stream"
+    elif host == "api.github.com":
+        accept = "application/vnd.github+json"
+    else:
+        accept = "*/*"
+
+    req_token = token if host in ("api.github.com", "github.com") else ""
+    req = urllib.request.Request(url, headers=_build_headers(token=req_token, accept=accept))
+    opener = urllib.request.build_opener(_SafeGitHubRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with opener.open(req, timeout=60) as resp:
             return resp.read()
     except urllib.error.HTTPError as exc:
         raise RuntimeError(_explain_http_error(exc, is_private=is_private)) from exc

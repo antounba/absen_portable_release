@@ -20,9 +20,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .auth import (
     build_clear_cookie,
     build_set_cookie,
+    create_biometric_token,
     create_session_token,
     get_current_user,
     hash_password,
+    verify_biometric_token,
     verify_password,
 )
 from . import db as db_mod
@@ -281,6 +283,25 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
                 self._handle_login_pin(conn)
                 return
 
+            if method == "POST" and path == "/api/auth/biometric-login":
+                self._handle_login_biometric(conn)
+                return
+
+            if method == "POST" and path == "/api/auth/biometric-enroll":
+                user = self._require_auth(conn)
+                if not user:
+                    return
+                bio_token, bio_ttl = create_biometric_token(int(user["id"]))
+                self._send_json(
+                    {
+                        "status": "success",
+                        "biometric_token": bio_token,
+                        "expires_in": bio_ttl,
+                        "user": user,
+                    }
+                )
+                return
+
             if method == "POST" and path == "/api/auth/register":
                 self._handle_register(conn)
                 return
@@ -516,6 +537,7 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
         email = str(data.get("email") or data.get("username") or "").strip().lower()
         password = str(data.get("password") or "")
         remember = bool(data.get("remember", False))
+        enroll_bio = bool(data.get("enroll_biometric", False))
 
         if not email or not password:
             self._send_json({"status": "error", "message": "Email dan password wajib diisi."}, 400)
@@ -530,25 +552,26 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
             return
 
         token, ttl = create_session_token(user["id"], remember=remember)
-        self._send_json(
-            {
-                "status": "success",
-                "message": "Login berhasil.",
-                "user": {
-                    "id": user["id"],
-                    "nama": user["nama"],
-                    "email": user["email"],
-                    "role": user["role"],
-                },
+        payload: dict[str, Any] = {
+            "status": "success",
+            "message": "Login berhasil.",
+            "user": {
+                "id": user["id"],
+                "nama": user["nama"],
+                "email": user["email"],
+                "role": user["role"],
             },
-            200,
-            [("Set-Cookie", build_set_cookie(token, ttl))],
-        )
+        }
+        if enroll_bio:
+            bio_token, _ = create_biometric_token(int(user["id"]))
+            payload["biometric_token"] = bio_token
+        self._send_json(payload, 200, [("Set-Cookie", build_set_cookie(token, ttl))])
 
     def _handle_login_pin(self, conn: sqlite3.Connection) -> None:
         data = self._read_json()
         pin = str(data.get("pin") or "").strip()
         remember = bool(data.get("remember", False))
+        enroll_bio = bool(data.get("enroll_biometric", False))
 
         if not PIN_RE.match(pin):
             self._send_json({"status": "error", "message": "PIN harus berupa 4–8 digit angka."}, 400)
@@ -569,15 +592,54 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
             return
 
         token, ttl = create_session_token(matched["id"], remember=remember)
+        payload: dict[str, Any] = {
+            "status": "success",
+            "message": "Login PIN berhasil.",
+            "user": {
+                "id": matched["id"],
+                "nama": matched["nama"],
+                "email": matched["email"],
+                "role": matched["role"],
+            },
+        }
+        if enroll_bio:
+            bio_token, _ = create_biometric_token(int(matched["id"]))
+            payload["biometric_token"] = bio_token
+        self._send_json(payload, 200, [("Set-Cookie", build_set_cookie(token, ttl))])
+
+    def _handle_login_biometric(self, conn: sqlite3.Connection) -> None:
+        data = self._read_json()
+        bio_token = str(data.get("biometric_token") or "").strip()
+        remember = bool(data.get("remember", True))
+
+        claims = verify_biometric_token(bio_token)
+        if not claims:
+            self._send_json(
+                {"status": "error", "message": "Sesi sidik jari kedaluwarsa. Silakan login dengan PIN atau Email."},
+                401,
+            )
+            return
+
+        user = conn.execute(
+            "SELECT id, nama, email, role FROM users WHERE id = ?",
+            (int(claims["uid"]),),
+        ).fetchone()
+        if not user:
+            self._send_json({"status": "error", "message": "Akun tidak ditemukan."}, 401)
+            return
+
+        token, ttl = create_session_token(int(user["id"]), remember=remember)
+        new_bio_token, _ = create_biometric_token(int(user["id"]))
         self._send_json(
             {
                 "status": "success",
-                "message": "Login PIN berhasil.",
+                "message": "Login sidik jari berhasil.",
+                "biometric_token": new_bio_token,
                 "user": {
-                    "id": matched["id"],
-                    "nama": matched["nama"],
-                    "email": matched["email"],
-                    "role": matched["role"],
+                    "id": user["id"],
+                    "nama": user["nama"],
+                    "email": user["email"],
+                    "role": user["role"],
                 },
             },
             200,

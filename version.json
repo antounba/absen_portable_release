@@ -1,0 +1,11 @@
+{
+  "version": "2.0.11",
+  "version_code": 20011,
+  "tag_name": "v2.0.11",
+  "filename": "AbsenApp-v2.0.11.apk",
+  "size_bytes": 1827566,
+  "sha256": "3aafd40250d349b3190a7a219e9feff62055bacfee083977e178aa4ea2206b26",
+  "download_url": "https://github.com/antounba/absen_portable_release/raw/apk/AbsenApp-v2.0.11.apk",
+  "published_at": "2026-12-27 06:28:49",
+  "notes": "Rilis AbsenApp Portable & Android APK v2.0.11:\n- Kembalikan posisi tombol bar bawah agar rapat ke bawah seperti semula; hanya bagian atas (jam, sinyal, notch) yang digeser turun"
+}

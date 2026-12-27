@@ -253,7 +253,24 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
         try:
             # Public endpoints
             if method == "GET" and path == "/api/health":
-                self._send_json({"status": "success", "app": "AbsenApp Portable", "sqlite": sqlite3.sqlite_version})
+                self._send_json(
+                    {
+                        "status": "success",
+                        "app": "AbsenApp Portable",
+                        "version": updater_mod.get_local_version(),
+                        "sqlite": sqlite3.sqlite_version,
+                    }
+                )
+                return
+
+            if method == "GET" and path == "/api/apk/latest":
+                force = str(query.get("force", ["0"])[0] or "0") == "1"
+                info = updater_mod.check_apk_release(force=force)
+                self._send_json({"status": "success", **info})
+                return
+
+            if method == "GET" and path == "/api/apk/download":
+                self._handle_apk_download()
                 return
 
             if method == "POST" and path == "/api/auth/login":
@@ -1980,3 +1997,54 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"status": "error", "message": "Endpoint update tidak ditemukan."}, 404)
+
+    def _handle_apk_download(self) -> None:
+        info = updater_mod.check_apk_release(force=False)
+        local_apk = updater_mod.get_local_apk_info()
+
+        # Prefer GitHub Release redirect if GitHub has a newer version than local, otherwise serve local file directly
+        if info.get("source") == "github_release" and info.get("github_download_url"):
+            target_url = str(info["github_download_url"])
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self._send_security_headers()
+            self.end_headers()
+            return
+
+        if local_apk and Path(str(local_apk["path"])).is_file():
+            apk_path = Path(str(local_apk["path"]))
+            fname = apk_path.name
+            size = apk_path.stat().st_size
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/vnd.android.package-archive")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            with open(apk_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(64 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            return
+
+        if info.get("github_download_url"):
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", str(info["github_download_url"]))
+            self.send_header("Content-Length", "0")
+            self._send_security_headers()
+            self.end_headers()
+            return
+
+        self._send_json(
+            {
+                "status": "error",
+                "message": "File APK belum tersedia di server lokal maupun GitHub Releases.",
+                "releases_url": info.get("releases_url", ""),
+            },
+            404,
+        )
+

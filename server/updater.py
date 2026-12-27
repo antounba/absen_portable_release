@@ -22,6 +22,7 @@ from .env import load_dotenv
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+APK_DIR = Path(os.environ.get("ABSEN_APK_DIR", BASE_DIR / "apk"))
 
 DEFAULT_CONFIG: dict[str, str] = {
     "release_repo": "https://github.com/antounba/absen_portable_release",
@@ -30,7 +31,19 @@ DEFAULT_CONFIG: dict[str, str] = {
     "github_token": "",
 }
 
-PROTECTED_NAMES = {"data", "backups", ".git", "__pycache__", ".venv", "venv", ".env", ".env.local"}
+PROTECTED_NAMES = {
+    "data",
+    "backups",
+    "apk",
+    "android",
+    "dist",
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".env",
+    ".env.local",
+}
 OWNER_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 HTTP_TIMEOUT = 15
 CHECK_CACHE_TTL = 1800  # 30 minutes
@@ -48,14 +61,18 @@ def _cache_path() -> Path:
     return db_mod.DATA_DIR / "update_check_cache.json"
 
 
+def _apk_cache_path() -> Path:
+    return db_mod.DATA_DIR / "apk_check_cache.json"
+
+
 def clear_check_cache() -> None:
     """Remove cached update check results."""
-    path = _cache_path()
-    if path.is_file():
-        try:
-            path.unlink()
-        except OSError:
-            pass
+    for path in (_cache_path(), _apk_cache_path()):
+        if path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def get_local_version(base_dir: Path | None = None) -> str:
@@ -687,3 +704,226 @@ def apply_update(channel: str = "release", base_dir: Path | None = None) -> dict
         }
 
     return apply_update_from_zip_bytes(zip_bytes, channel=channel, meta=meta, base_dir=base_dir, run_init_db=True)
+
+
+def semver_to_version_code(ver: str) -> int:
+    """Convert semver string (e.g. '2.0.5') into monotonic Android versionCode (e.g. 20005)."""
+    nums = list(_version_tuple(ver))
+    while len(nums) < 3:
+        nums.append(0)
+    return nums[0] * 10000 + nums[1] * 100 + nums[2]
+
+
+def _extract_version_from_filename(name: str, fallback: str = "") -> str:
+    m = re.search(r"v?(\d+(?:\.\d+){1,3})", str(name or ""), re.I)
+    if m:
+        return m.group(1)
+    return fallback
+
+
+def get_local_apk_info(apk_dir: Path | None = None) -> dict[str, Any] | None:
+    """Inspect local apk/ folder for a compiled APK and optional version.json metadata."""
+    folder = Path(apk_dir) if apk_dir is not None else APK_DIR
+    if not folder.is_dir():
+        return None
+
+    meta_file = folder / "version.json"
+    if meta_file.is_file():
+        try:
+            raw = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                fname = Path(str(raw.get("filename") or "")).name
+                apk_path = folder / fname if fname else None
+                if apk_path and apk_path.is_file():
+                    stat = apk_path.stat()
+                    ver = str(raw.get("version") or _extract_version_from_filename(fname, get_local_version())).lstrip("vV")
+                    return {
+                        "version": ver,
+                        "version_code": int(raw.get("version_code") or semver_to_version_code(ver)),
+                        "filename": apk_path.name,
+                        "path": str(apk_path),
+                        "size_bytes": stat.st_size,
+                        "published_at": str(
+                            raw.get("built_at")
+                            or datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                        ),
+                        "notes": str(raw.get("notes") or "").strip(),
+                        "sha256": str(raw.get("sha256") or "").strip(),
+                    }
+        except Exception:
+            pass
+
+    apk_files = sorted(
+        folder.glob("*.apk"),
+        key=lambda p: (_version_tuple(_extract_version_from_filename(p.name, "0.0.0")), p.stat().st_mtime),
+        reverse=True,
+    )
+    if not apk_files:
+        return None
+
+    best = apk_files[0]
+    stat = best.stat()
+    ver = _extract_version_from_filename(best.name, get_local_version()).lstrip("vV")
+    return {
+        "version": ver,
+        "version_code": semver_to_version_code(ver),
+        "filename": best.name,
+        "path": str(best),
+        "size_bytes": stat.st_size,
+        "published_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        "notes": "",
+        "sha256": "",
+    }
+
+
+def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
+    """Query GitHub Releases on release_repo for the newest release containing an .apk asset."""
+    repo_url = cfg["release_repo"]
+    try:
+        owner, repo = parse_github_repo(repo_url)
+    except ValueError as exc:
+        return {"ok": False, "repo": repo_url, "error": str(exc), "found": False}
+
+    token = cfg.get("github_token", "")
+    releases_url = f"https://github.com/{owner}/{repo}/releases"
+    try:
+        releases = _github_json(
+            f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=15",
+            token=token,
+            is_private=False,
+        )
+    except RuntimeError as exc:
+        return {
+            "ok": False,
+            "repo": f"{owner}/{repo}",
+            "releases_url": releases_url,
+            "found": False,
+            "error": str(exc),
+        }
+
+    if isinstance(releases, list):
+        for rel in releases:
+            if not isinstance(rel, dict) or rel.get("draft"):
+                continue
+            assets = rel.get("assets") or []
+            apk_assets = [
+                a for a in assets if isinstance(a, dict) and str(a.get("name", "")).lower().endswith(".apk")
+            ]
+            if not apk_assets:
+                continue
+            asset = apk_assets[0]
+            tag_name = str(rel.get("tag_name") or "").strip()
+            ver = tag_name.lstrip("vV") or _extract_version_from_filename(str(asset.get("name") or ""), "0.0.0")
+            return {
+                "ok": True,
+                "found": True,
+                "repo": f"{owner}/{repo}",
+                "releases_url": releases_url,
+                "version": ver,
+                "version_code": semver_to_version_code(ver),
+                "tag_name": tag_name,
+                "title": str(rel.get("name") or tag_name),
+                "notes": str(rel.get("body") or "").strip(),
+                "filename": str(asset.get("name") or f"AbsenApp-v{ver}.apk"),
+                "size_bytes": int(asset.get("size") or 0),
+                "download_url": str(asset.get("browser_download_url") or ""),
+                "html_url": str(rel.get("html_url") or releases_url),
+                "published_at": str(rel.get("published_at") or ""),
+                "error": "",
+            }
+
+    return {
+        "ok": True,
+        "found": False,
+        "repo": f"{owner}/{repo}",
+        "releases_url": releases_url,
+        "error": "",
+    }
+
+
+def check_apk_release(force: bool = False, apk_dir: Path | None = None) -> dict[str, Any]:
+    """Return latest Android APK info combining GitHub Releases (cached) and local apk/ directory."""
+    cfg = load_config()
+    local_apk = get_local_apk_info(apk_dir)
+    gh_info: dict[str, Any] | None = None
+    cached = False
+
+    if not force:
+        cache_file = _apk_cache_path()
+        if cache_file.is_file():
+            try:
+                raw = json.loads(cache_file.read_text(encoding="utf-8"))
+                age = datetime.now().timestamp() - float(raw.get("checked_ts", 0))
+                if 0 <= age < get_cache_ttl() and isinstance(raw.get("github"), dict):
+                    gh_info = raw["github"]
+                    cached = True
+            except Exception:
+                pass
+
+    if gh_info is None:
+        gh_info = _fetch_github_apk_release(cfg)
+        if gh_info.get("ok"):
+            try:
+                cache_file = _apk_cache_path()
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(
+                    json.dumps(
+                        {"checked_ts": datetime.now().timestamp(), "github": gh_info},
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+    gh_found = bool(gh_info.get("ok") and gh_info.get("found") and gh_info.get("download_url"))
+    local_found = bool(local_apk)
+
+    chosen_source = "none"
+    chosen: dict[str, Any] = {}
+    if gh_found and local_found:
+        if _is_newer_version(str(local_apk["version"]), str(gh_info["version"])):
+            chosen_source = "local"
+            chosen = local_apk
+        else:
+            chosen_source = "github_release"
+            chosen = gh_info
+    elif gh_found:
+        chosen_source = "github_release"
+        chosen = gh_info
+    elif local_found:
+        chosen_source = "local"
+        chosen = local_apk
+
+    repo_str = str(gh_info.get("repo") or cfg["release_repo"])
+    releases_url = str(gh_info.get("releases_url") or f"{cfg['release_repo'].rstrip('/')}/releases")
+    local_download_url = "/api/apk/download" if local_found else ""
+    gh_download_url = str(gh_info.get("download_url") or "") if gh_found else ""
+
+    if chosen_source == "github_release":
+        primary_download = gh_download_url
+    elif chosen_source == "local":
+        primary_download = local_download_url
+    else:
+        primary_download = ""
+
+    return {
+        "available": chosen_source != "none",
+        "source": chosen_source,
+        "repo": repo_str,
+        "releases_url": releases_url,
+        "latest_version": str(chosen.get("version") or ""),
+        "version_code": int(chosen.get("version_code") or 0),
+        "tag_name": str(chosen.get("tag_name") or (f"v{chosen['version']}" if chosen.get("version") else "")),
+        "filename": str(chosen.get("filename") or ""),
+        "size_bytes": int(chosen.get("size_bytes") or 0),
+        "notes": str(chosen.get("notes") or ""),
+        "published_at": str(chosen.get("published_at") or ""),
+        "download_url": primary_download,
+        "github_download_url": gh_download_url,
+        "local_download_url": local_download_url,
+        "html_url": str(gh_info.get("html_url") or releases_url),
+        "github_error": "" if gh_info.get("ok") else str(gh_info.get("error") or ""),
+        "cached": cached,
+    }
+

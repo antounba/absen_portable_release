@@ -114,6 +114,11 @@ function openMobileMenuDrawer(isAdmin) {
   const backdrop = document.createElement("div");
   backdrop.className = "mobile-drawer-backdrop";
   const lanUrl = state.serverInfo?.lan_url || window.location.origin;
+  const androidBridge = typeof window !== "undefined" && window.AbsenAndroid ? window.AbsenAndroid : null;
+  const apkVer = androidBridge && typeof androidBridge.getAppVersion === "function"
+    ? String(androidBridge.getAppVersion() || "").trim()
+    : "";
+
   backdrop.innerHTML = `
     <div class="mobile-drawer">
       <div class="row" style="justify-content:space-between;margin-bottom:6px">
@@ -138,6 +143,18 @@ function openMobileMenuDrawer(isAdmin) {
           ${state.updateNotif?.has_update ? `<span class="badge badge-orange" style="margin-left:auto">Baru</span>` : ""}
         </a>
       ` : ""}
+      ${androidBridge ? `
+        <button class="btn btn-ghost" id="drawer-apk-server" style="justify-content:flex-start">
+          ${icons.settings} Ganti Alamat Server
+        </button>
+        <button class="btn btn-ghost" id="drawer-apk-update" style="justify-content:flex-start">
+          ${icons.smartphone} Cek Update APK ${apkVer ? `<span class="badge badge-muted" style="margin-left:auto">v${escapeHtml(apkVer)}</span>` : ""}
+        </button>
+      ` : `
+        <button class="btn btn-ghost" id="drawer-download-apk" style="justify-content:flex-start">
+          ${icons.smartphone} Unduh Aplikasi Android (APK)
+        </button>
+      `}
       <button class="btn btn-ghost" id="drawer-theme" style="justify-content:flex-start">
         ${state.theme === "dark" ? icons.sun : icons.moon} Ganti ke Tema ${state.theme === "dark" ? "Terang" : "Gelap"}
       </button>
@@ -160,6 +177,22 @@ function openMobileMenuDrawer(isAdmin) {
       showToast(lanUrl, "info");
     }
   });
+  backdrop.querySelector("#drawer-apk-server")?.addEventListener("click", () => {
+    close();
+    if (androidBridge && typeof androidBridge.openServerSettings === "function") {
+      androidBridge.openServerSettings();
+    }
+  });
+  backdrop.querySelector("#drawer-apk-update")?.addEventListener("click", () => {
+    close();
+    if (androidBridge && typeof androidBridge.checkApkUpdate === "function") {
+      androidBridge.checkApkUpdate();
+    }
+  });
+  backdrop.querySelector("#drawer-download-apk")?.addEventListener("click", async () => {
+    close();
+    await triggerApkDownload();
+  });
   backdrop.querySelector("#drawer-theme")?.addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "light" : "dark");
     close();
@@ -169,6 +202,20 @@ function openMobileMenuDrawer(isAdmin) {
     close();
     handleLogout();
   });
+}
+
+async function triggerApkDownload() {
+  try {
+    const info = await apiFetch("/api/apk/latest");
+    if (info && info.available) {
+      showToast(`Mengunduh AbsenApp APK v${info.latest_version}...`, "success");
+      window.location.href = "/api/apk/download";
+    } else {
+      showToast("File APK belum tersedia di server maupun GitHub Releases.", "warning");
+    }
+  } catch (err) {
+    showToast(err.message || "Gagal memeriksa file APK.", "error");
+  }
 }
 
 function renderShell(routePath, routeDef) {
@@ -210,6 +257,9 @@ function renderShell(routePath, routeDef) {
               <span>${escapeHtml(lanUrl.replace(/^https?:\/\//, ""))}</span>
               ${icons.copy}
             </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="sidebar-download-apk" style="width:100%;margin-top:8px;justify-content:center">
+              ${icons.smartphone} Unduh APK Android
+            </button>
           </div>
         </div>
       </aside>
@@ -281,6 +331,8 @@ function renderShell(routePath, routeDef) {
       showToast(lanUrl, "info");
     }
   });
+
+  document.getElementById("sidebar-download-apk")?.addEventListener("click", triggerApkDownload);
 }
 
 async function renderRouteIntoContent(routeDef) {

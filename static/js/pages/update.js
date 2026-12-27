@@ -5,10 +5,24 @@ import { apiFetch, confirmDialog, escapeHtml, formatDateIndo, icons, showToast }
 export async function renderUpdate(root) {
   let statusData = null;
   let checkData = null;
+  let apkData = null;
   let isChecking = false;
+  let isCheckingApk = false;
   let isApplying = false;
   let applyResult = null;
   let isRestarting = false;
+
+  const androidBridge = typeof window !== "undefined" && window.AbsenAndroid ? window.AbsenAndroid : null;
+  const installedApkVersion = androidBridge && typeof androidBridge.getAppVersion === "function"
+    ? String(androidBridge.getAppVersion() || "").trim()
+    : "";
+
+  const formatBytes = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return "";
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.round(n / 1024)} KB`;
+  };
 
   const loadStatus = async () => {
     try {
@@ -16,6 +30,29 @@ export async function renderUpdate(root) {
       draw();
     } catch (err) {
       showToast(err.message || "Gagal memuat status update.", "error");
+    }
+  };
+
+  const runCheckApk = async (force = false, silent = false) => {
+    isCheckingApk = true;
+    draw();
+    try {
+      apkData = await apiFetch(`/api/apk/latest${force ? "?force=1" : ""}`);
+      if (!silent) {
+        showToast(
+          apkData.available
+            ? `APK terbaru ditemukan: v${apkData.latest_version}`
+            : "Belum ada file APK yang dirilis.",
+          apkData.available ? "success" : "info"
+        );
+      }
+    } catch (err) {
+      if (!silent) {
+        showToast(err.message || "Gagal memeriksa rilis APK.", "error");
+      }
+    } finally {
+      isCheckingApk = false;
+      draw();
     }
   };
 
@@ -127,6 +164,7 @@ export async function renderUpdate(root) {
     if (!statusData) return;
     const st = statusData.state || {};
     const rel = checkData?.release || null;
+    const apk = apkData;
 
     let latestDisplay = "-";
     if (isChecking && !rel) {
@@ -156,6 +194,22 @@ export async function renderUpdate(root) {
         statusBadgeText = "Sudah Terbaru";
       }
     }
+
+    const apkBadgeClass = isCheckingApk
+      ? "badge-muted"
+      : apk?.available
+        ? "badge-emerald"
+        : "badge-muted";
+    const apkBadgeText = isCheckingApk
+      ? "Mengecek..."
+      : apk?.available
+        ? `APK v${apk.latest_version}`
+        : "Belum Ada APK";
+    const apkSourceLabel = apk?.source === "github_release"
+      ? "GitHub Releases"
+      : apk?.source === "local"
+        ? "Server Lokal (LAN)"
+        : "-";
 
     root.innerHTML = `
       <div class="page-header">
@@ -217,7 +271,7 @@ export async function renderUpdate(root) {
 
       <div class="card card-pad stack">
         <div class="row" style="justify-content:space-between">
-          <h3 class="card-title">Pembaruan Release</h3>
+          <h3 class="card-title">Pembaruan Release Server</h3>
           <span class="badge ${statusBadgeClass}">${statusBadgeText}</span>
         </div>
 
@@ -252,14 +306,88 @@ export async function renderUpdate(root) {
           </button>
         </div>
       </div>
+
+      <div class="card card-pad stack" style="margin-top:16px">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div class="row" style="gap:8px">
+            <h3 class="card-title" style="display:flex;align-items:center;gap:8px">${icons.smartphone} Aplikasi Android (APK)</h3>
+            ${installedApkVersion ? `<span class="badge badge-orange">Terpasang di HP: v${escapeHtml(installedApkVersion)}</span>` : ""}
+          </div>
+          <span class="badge ${apkBadgeClass}">${escapeHtml(apkBadgeText)}</span>
+        </div>
+
+        ${apk?.available ? `
+          <div class="card card-pad" style="padding:14px;background:var(--surface-2);gap:6px">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <strong>${escapeHtml(apk.filename || `AbsenApp-v${apk.latest_version}.apk`)}</strong>
+              <span style="font-size:12px;color:var(--text-muted)">
+                Sumber: ${escapeHtml(apkSourceLabel)}${apk.size_bytes ? ` · ${escapeHtml(formatBytes(apk.size_bytes))}` : ""}${apk.published_at ? ` · ${formatDateIndo(apk.published_at)}` : ""}
+              </span>
+            </div>
+            ${apk.notes ? `
+              <pre style="margin:6px 0 0;white-space:pre-wrap;font-family:inherit;font-size:12px;max-height:120px;overflow-y:auto;padding:8px 10px;border-radius:8px;background:var(--surface);border:1px solid var(--border)">${escapeHtml(apk.notes)}</pre>
+            ` : ""}
+          </div>
+        ` : `
+          <div style="font-size:13px;color:var(--text-muted)">
+            ${isCheckingApk
+              ? "Sedang memeriksa rilis APK Android..."
+              : "Belum ditemukan file APK di GitHub Releases maupun folder <code>apk/</code> server lokal."}
+          </div>
+        `}
+
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;padding-top:4px">
+          <span style="font-size:12px;color:var(--text-muted)">
+            APK Android mendukung auto-update langsung dari GitHub Releases (<code>${escapeHtml(apk?.repo || "antounba/absen_portable_release")}</code>) maupun server lokal.
+          </span>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-check-apk" ${isCheckingApk ? "disabled" : ""}>
+              ${icons.refresh} ${isCheckingApk ? "Mengecek..." : "Cek APK"}
+            </button>
+            ${androidBridge ? `
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-apk-settings">
+                ${icons.settings} Atur Server APK
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-apk-native-update">
+                ${icons.download} Update APK di HP
+              </button>
+            ` : `
+              ${apk?.available ? `
+                <a href="/api/apk/download" class="btn btn-primary btn-sm">
+                  ${icons.download} Unduh APK (v${escapeHtml(apk.latest_version)})
+                </a>
+              ` : ""}
+              ${apk?.releases_url ? `
+                <a href="${escapeHtml(apk.releases_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">
+                  Halaman Releases
+                </a>
+              ` : ""}
+            `}
+          </div>
+        </div>
+      </div>
     `;
 
-    document.getElementById("btn-check-release")?.addEventListener("click", () => runCheck(true, false));
+    document.getElementById("btn-check-release")?.addEventListener("click", () => {
+      runCheck(true, false);
+      runCheckApk(true, true);
+    });
+    document.getElementById("btn-check-apk")?.addEventListener("click", () => runCheckApk(true, false));
     document.getElementById("btn-apply-release")?.addEventListener("click", runApply);
     document.getElementById("btn-restart-srv")?.addEventListener("click", runRestart);
     document.getElementById("btn-restart-after-upd")?.addEventListener("click", runRestart);
+    document.getElementById("btn-apk-native-update")?.addEventListener("click", () => {
+      if (androidBridge && typeof androidBridge.checkApkUpdate === "function") {
+        androidBridge.checkApkUpdate();
+      }
+    });
+    document.getElementById("btn-apk-settings")?.addEventListener("click", () => {
+      if (androidBridge && typeof androidBridge.openServerSettings === "function") {
+        androidBridge.openServerSettings();
+      }
+    });
   };
 
   await loadStatus();
-  await runCheck(false, true);
+  await Promise.all([runCheck(false, true), runCheckApk(false, true)]);
 }

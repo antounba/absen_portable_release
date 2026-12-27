@@ -71,3 +71,30 @@ Jika ingin menjalankan di komputer Windows yang belum terinstal Python, Anda bis
 pip install pyinstaller
 pyinstaller --onefile --add-data "static;static" --name AbsenApp app.py
 ```
+
+## Aplikasi Android (APK) & Auto-Update
+Proyek Android native (Kotlin + WebView Material 3) tersedia di folder `android/` dengan fitur:
+- **Pengaturan Server Fleksibel**: Masukkan alamat server AbsenApp (IP LAN Wi-Fi seperti `http://192.168.1.10:8080` atau domain VPS), lengkap dengan tombol **Tes Koneksi** dan riwayat server.
+- **Dukungan Penuh Web App**: Sesi login persisten, cetak slip/rekap ke PDF (`PrintManager`), ekspor CSV & unduh backup `.db`, serta upload file restore `.db`/`.sql`.
+- **Auto-Update In-App**: Otomatis memeriksa rilis APK terbaru dari **GitHub Releases** (`antounba/absen_portable_release`) dengan fallback ke server lokal (`/api/apk/latest`), mengunduh dengan progress bar, dan langsung membuka installer Android (`FileProvider`).
+- **Tombol Unduh di Web App**: Admin & pengguna dapat mengunduh APK langsung dari menu **Update Aplikasi** maupun drawer mobile (`/api/apk/download`).
+
+### Build & Rilis Update APK Lokal
+1. Siapkan keystore signing (cukup sekali, file `.jks` dan `keystore.properties` otomatis diabaikan Git):
+   ```bash
+   python build_apk.py --init-keystore
+   ```
+2. Build APK (mengikuti file `VERSION`, atau naikkan versi patch otomatis dengan `--bump`):
+   ```bash
+   python build_apk.py
+   # atau naikkan versi & langsung publikasikan ke GitHub Releases:
+   python build_apk.py --bump --notes "Perbaikan tampilan & performa" --publish-release
+   ```
+   Di Windows, cukup klik ganda [build_apk.bat](build_apk.bat). Hasil build otomatis disalin ke `dist/AbsenApp-v<VERSI>.apk` dan `apk/AbsenApp-v<VERSI>.apk` (siap diunduh lewat LAN).
+
+### Rilis Otomatis via GitHub Actions
+Workflow [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) dapat dijalankan manual (*workflow_dispatch*) atau otomatis saat push tag `v*`. Agar APK hasil build GitHub Actions memakai kunci signing yang sama (sehingga update di HP bisa langsung menimpa tanpa uninstall), tambahkan Repository Secrets berikut:
+- `ANDROID_KEYSTORE_BASE64`: isi base64 dari `android/absenapp-release.jks`
+- `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+- `RELEASE_REPO_TOKEN`: GitHub PAT dengan akses `contents: write` ke repo publik `antounba/absen_portable_release`.
+

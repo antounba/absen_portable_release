@@ -245,7 +245,34 @@ class AbsenRequestHandler(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
             ctype = f"{ctype}; charset=utf-8"
 
-        self._send_bytes(target.read_bytes(), ctype, 200, cache_control="no-cache")
+        raw_bytes = target.read_bytes()
+        app_ver = updater_mod.get_local_version()
+
+        if target.name == "index.html":
+            html_text = raw_bytes.decode("utf-8", errors="replace")
+            html_text = html_text.replace('href="/css/style.css"', f'href="/css/style.css?v={app_ver}"')
+            html_text = html_text.replace('src="/js/app.js"', f'src="/js/app.js?v={app_ver}"')
+            raw_bytes = html_text.encode("utf-8")
+        elif target.suffix.lower() == ".js":
+            js_text = raw_bytes.decode("utf-8", errors="replace")
+            js_text = re.sub(
+                r'(from\s+["\'])(\.{1,2}/[^"\']+?\.js)(["\'])',
+                lambda m: f"{m.group(1)}{m.group(2)}?v={app_ver}{m.group(3)}",
+                js_text,
+            )
+            raw_bytes = js_text.encode("utf-8")
+
+        self._send_bytes(
+            raw_bytes,
+            ctype,
+            200,
+            extra_headers=[
+                ("Pragma", "no-cache"),
+                ("Expires", "0"),
+                ("CDN-Cache-Control", "no-store"),
+            ],
+            cache_control="no-store, no-cache, must-revalidate, max-age=0",
+        )
 
     # ------------------------------------------------------------------
     # API Router

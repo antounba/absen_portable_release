@@ -829,7 +829,7 @@ def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
             }
 
     # Fallback: check dedicated 'apk' branch version.json on the release repo (no GitHub API rate limit)
-    raw_meta_url = f"https://raw.githubusercontent.com/{owner}/{repo}/apk/version.json"
+    raw_meta_url = f"https://raw.githubusercontent.com/{owner}/{repo}/apk/version.json?t={int(datetime.now().timestamp())}"
     try:
         raw_bytes = _github_bytes(raw_meta_url, token=token, is_private=False)
         meta = json.loads(raw_bytes.decode("utf-8"))

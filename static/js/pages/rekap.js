@@ -456,7 +456,7 @@ export async function renderRekap(root) {
               <td><strong>Total Potongan</strong><br/><span style="color:#dc2626;font-weight:700">- Rp ${formatRupiah(pData.summary.total_potongan)}</span></td>
               <td><strong>Hak Bersih</strong><br/><strong>Rp ${formatRupiah(pData.summary.total_hak)}</strong></td>
               <td><strong>Dibayar / Dicicil (${pData.summary.jumlah_cicilan}x)</strong><br/><span style="color:#047857;font-weight:700">Rp ${formatRupiah(pData.summary.total_terbayar)}</span></td>
-              <td><strong>Sisa Saldo</strong><br/><span style="color:#c2410c;font-weight:700">Rp ${formatRupiah(pData.summary.total_sisa)}</span></td>
+              <td><strong>Sisa Saldo</strong><br/><span style="color:#2d46c8;font-weight:700">Rp ${formatRupiah(pData.summary.total_sisa)}</span></td>
             </tr>
           </tbody>
         </table>

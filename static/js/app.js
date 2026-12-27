@@ -16,17 +16,16 @@ const state = {
   updateNotif: null,
   updateChecked: false,
   collapsed: localStorage.getItem("absen_sidebar_collapsed") === "1",
-  theme: localStorage.getItem("absen_theme") || "light",
   cleanupPage: null,
 };
 
-function applyTheme(theme) {
-  state.theme = theme;
-  document.documentElement.setAttribute("data-theme", theme);
-  localStorage.setItem("absen_theme", theme);
+// Enforce single unified Livin' Mandiri theme (no light/dark toggle)
+document.documentElement.removeAttribute("data-theme");
+try {
+  localStorage.removeItem("absen_theme");
+} catch {
+  // ignore
 }
-
-applyTheme(state.theme);
 
 const ROUTES = {
   "/dashboard": { title: "Dashboard", icon: icons.home, adminOnly: false, render: renderDashboard },
@@ -155,9 +154,6 @@ function openMobileMenuDrawer(isAdmin) {
           ${icons.smartphone} Unduh Aplikasi Android (APK)
         </button>
       `}
-      <button class="btn btn-ghost" id="drawer-theme" style="justify-content:flex-start">
-        ${state.theme === "dark" ? icons.sun : icons.moon} Ganti ke Tema ${state.theme === "dark" ? "Terang" : "Gelap"}
-      </button>
       <button class="btn btn-danger" id="drawer-logout" style="justify-content:flex-start">${icons.logout} Keluar Aplikasi</button>
     </div>
   `;
@@ -192,11 +188,6 @@ function openMobileMenuDrawer(isAdmin) {
   backdrop.querySelector("#drawer-download-apk")?.addEventListener("click", async () => {
     close();
     await triggerApkDownload();
-  });
-  backdrop.querySelector("#drawer-theme")?.addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-    close();
-    renderApp();
   });
   backdrop.querySelector("#drawer-logout")?.addEventListener("click", () => {
     close();
@@ -257,7 +248,7 @@ function renderShell(routePath, routeDef) {
               <span>${escapeHtml(lanUrl.replace(/^https?:\/\//, ""))}</span>
               ${icons.copy}
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" id="sidebar-download-apk" style="width:100%;margin-top:8px;justify-content:center">
+            <button type="button" class="sidebar-apk-btn" id="sidebar-download-apk">
               ${icons.smartphone} Unduh APK Android
             </button>
           </div>
@@ -281,9 +272,6 @@ function renderShell(routePath, routeDef) {
             <a href="#/absen" class="btn btn-ghost btn-sm" title="Input Absen Cepat">
               ${icons.calendar} <span class="user-name-text">Absen</span>
             </a>
-            <button class="icon-btn" id="btn-theme" title="Ganti Tema Terang/Gelap">
-              ${state.theme === "dark" ? icons.sun : icons.moon}
-            </button>
             <div class="user-pill">
               <span class="user-name-text" style="font-weight:700">${escapeHtml(state.user.nama)}</span>
               <span class="role-badge ${isAdmin ? "" : "user"}">${escapeHtml(state.user.role)}</span>
@@ -313,11 +301,6 @@ function renderShell(routePath, routeDef) {
     localStorage.setItem("absen_sidebar_collapsed", state.collapsed ? "1" : "0");
     renderShell(routePath, routeDef);
     renderRouteIntoContent(routeDef);
-  });
-
-  document.getElementById("btn-theme")?.addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-    renderApp();
   });
 
   document.getElementById("btn-logout")?.addEventListener("click", handleLogout);

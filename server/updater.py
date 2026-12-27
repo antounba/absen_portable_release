@@ -786,6 +786,8 @@ def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
 
     token = cfg.get("github_token", "")
     releases_url = f"https://github.com/{owner}/{repo}/releases"
+    api_error = ""
+    releases: Any = None
     try:
         releases = _github_json(
             f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=15",
@@ -793,13 +795,7 @@ def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
             is_private=False,
         )
     except RuntimeError as exc:
-        return {
-            "ok": False,
-            "repo": f"{owner}/{repo}",
-            "releases_url": releases_url,
-            "found": False,
-            "error": str(exc),
-        }
+        api_error = str(exc)
 
     if isinstance(releases, list):
         for rel in releases:
@@ -832,7 +828,7 @@ def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
                 "error": "",
             }
 
-    # Fallback: check dedicated 'apk' branch version.json on the release repo
+    # Fallback: check dedicated 'apk' branch version.json on the release repo (no GitHub API rate limit)
     raw_meta_url = f"https://raw.githubusercontent.com/{owner}/{repo}/apk/version.json"
     try:
         raw_bytes = _github_bytes(raw_meta_url, token=token, is_private=False)
@@ -865,6 +861,15 @@ def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
                 }
     except Exception:
         pass
+
+    if api_error:
+        return {
+            "ok": False,
+            "repo": f"{owner}/{repo}",
+            "releases_url": releases_url,
+            "found": False,
+            "error": api_error,
+        }
 
     return {
         "ok": True,

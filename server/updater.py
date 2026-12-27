@@ -832,6 +832,40 @@ def _fetch_github_apk_release(cfg: dict[str, str]) -> dict[str, Any]:
                 "error": "",
             }
 
+    # Fallback: check dedicated 'apk' branch version.json on the release repo
+    raw_meta_url = f"https://raw.githubusercontent.com/{owner}/{repo}/apk/version.json"
+    try:
+        raw_bytes = _github_bytes(raw_meta_url, token=token, is_private=False)
+        meta = json.loads(raw_bytes.decode("utf-8"))
+        if isinstance(meta, dict):
+            ver = str(meta.get("version") or "").strip().lstrip("vV")
+            fname = str(meta.get("filename") or (f"AbsenApp-v{ver}.apk" if ver else "")).strip()
+            dl_url = str(
+                meta.get("download_url")
+                or (f"https://github.com/{owner}/{repo}/raw/apk/{fname}" if fname else "")
+            ).strip()
+            if ver and dl_url:
+                tag_name = str(meta.get("tag_name") or f"v{ver}")
+                return {
+                    "ok": True,
+                    "found": True,
+                    "repo": f"{owner}/{repo}",
+                    "releases_url": releases_url,
+                    "version": ver,
+                    "version_code": int(meta.get("version_code") or semver_to_version_code(ver)),
+                    "tag_name": tag_name,
+                    "title": f"AbsenApp {tag_name}",
+                    "notes": str(meta.get("notes") or "").strip(),
+                    "filename": fname or f"AbsenApp-v{ver}.apk",
+                    "size_bytes": int(meta.get("size_bytes") or 0),
+                    "download_url": dl_url,
+                    "html_url": f"https://github.com/{owner}/{repo}/releases/tag/{tag_name}",
+                    "published_at": str(meta.get("published_at") or meta.get("built_at") or ""),
+                    "error": "",
+                }
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "found": False,
